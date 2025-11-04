@@ -1,5 +1,5 @@
 import { SupabaseClient } from '@supabase/supabase-js'
-import { FullProject, listProjects } from './project'
+import { FullProject, listProjectsForFeed } from './project'
 import { countVotes, hotScore } from '@/utils/sort'
 import { getAmountRaised } from '@/utils/math'
 
@@ -57,6 +57,6 @@ export async function getHotProjects(
   projectsWithScores.sort((a, b) => a.score - b.score)
   const topProjects = projectsWithScores.slice(0, limit)
   const topProjectIds = topProjects.map((p) => p.project.id)
-  const fullProjects = await listProjects(supabase, topProjectIds)
+  const fullProjects = await listProjectsForFeed(supabase, topProjectIds)
   return fullProjects
 }

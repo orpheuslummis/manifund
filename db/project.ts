@@ -200,6 +200,146 @@ export async function listProjects(
   return Array.from(projectsMap.values()) as FullProject[]
 }
 
+// Optimized version of listProjects for the feed/homepage
+// Only loads essential txn data instead of all txns to reduce payload size
+export async function listProjectsForFeed(
+  supabase: SupabaseClient,
+  limitToProjectIds?: string[]
+) {
+  // get base project data with only essential joins
+  let query = supabase.from('projects').select(
+    `
+      title, id, created_at, creator, slug, blurb, stage,
+      auction_close, funding_goal, min_funding, type, approved,
+      signed_agreement, lobbying, amm_shares, founder_shares,
+      profiles!projects_creator_fkey(*),
+      rounds(title, slug),
+      causes(title, slug)
+    `
+  )
+
+  // if specific project IDs are provided, filter by them
+  if (limitToProjectIds && limitToProjectIds.length > 0) {
+    if (limitToProjectIds.length > 1000) {
+      throw new Error(
+        `Cannot fetch more than 1000 projects at once. Requested: ${limitToProjectIds.length}`
+      )
+    }
+    query = query.in('id', limitToProjectIds)
+  }
+  query = query
+    .neq('stage', 'hidden')
+    .neq('stage', 'draft')
+    .order('created_at', { ascending: false })
+
+  const { data: projectsBase } = await query.throwOnError()
+
+  if (!projectsBase || projectsBase.length === 0) {
+    return []
+  }
+
+  const projectIds = projectsBase.map((p) => p.id)
+
+  // fetch related data in parallel batches
+  const batchSize = 200
+  const batches = []
+
+  for (let i = 0; i < projectIds.length; i += batchSize) {
+    batches.push(projectIds.slice(i, i + batchSize))
+  }
+
+  // fetch all related data in parallel
+  // OPTIMIZATION: Only load txns needed for valuation and donation calculations
+  const fetchPromises = batches.map(async (batchIds) => {
+    const [bids, txns, votes, comments] = await Promise.all([
+      supabase.from('bids').select('*').in('project', batchIds),
+
+      // Only load txns needed for:
+      // 1. Amount raised calculation (project donations)
+      // 2. Valuation calculation (AMM trades, user-to-user trades)
+      supabase
+        .from('txns')
+        .select('*')
+        .in('project', batchIds)
+        .in('type', [
+          'user to amm trade',
+          'inject amm liquidity',
+          'user to user trade',
+          'project donation',
+        ]),
+
+      supabase
+        .from('project_votes')
+        .select('project_id, magnitude')
+        .in('project_id', batchIds),
+
+      supabase.from('comments').select('project, id').in('project', batchIds),
+    ])
+
+    return {
+      bids: bids.data,
+      txns: txns.data,
+      votes: votes.data,
+      comments: comments.data,
+    }
+  })
+
+  const batchResults = await Promise.all(fetchPromises)
+
+  // merge all data
+  const projectsMap = new Map<string, any>()
+
+  // shape the data
+  projectsBase.forEach((project) => {
+    projectsMap.set(project.id, {
+      ...project,
+      bids: [],
+      txns: [],
+      comments: [],
+      project_votes: [],
+      project_transfers: [], // Not needed for feed, keep empty
+    })
+  })
+
+  // Merge batch results
+  batchResults.forEach((batch) => {
+    batch.bids?.forEach((bid) => {
+      const project = projectsMap.get(bid.project)
+      if (project) project.bids.push(bid)
+    })
+
+    batch.txns?.forEach((txn) => {
+      if (txn.project) {
+        const project = projectsMap.get(txn.project)
+        if (project) project.txns.push(txn)
+      }
+    })
+
+    batch.votes?.forEach((vote) => {
+      const project = projectsMap.get(vote.project_id)
+      if (project) project.project_votes.push(vote)
+    })
+
+    // Process comments
+    if (batch.comments) {
+      const commentCountMap = new Map<string, number>()
+      batch.comments.forEach((comment) => {
+        const count = commentCountMap.get(comment.project) || 0
+        commentCountMap.set(comment.project, count + 1)
+      })
+
+      commentCountMap.forEach((count, projectId) => {
+        const project = projectsMap.get(projectId)
+        if (project) {
+          project.comments = Array(count).fill({ id: '' })
+        }
+      })
+    }
+  })
+
+  return Array.from(projectsMap.values()) as FullProject[]
+}
+
 export async function listProjectsForEvals(supabase: SupabaseClient) {
   const { data } = await supabase
     .from('projects')

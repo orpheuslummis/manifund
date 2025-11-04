@@ -10,11 +10,12 @@ import { getRecentFullComments } from '@/db/comment'
 import { getRecentFullTxns } from '@/db/txn'
 import { getRecentFullBids } from '@/db/bid'
 import { listSimpleCauses } from '@/db/cause'
-import { listProjects } from '@/db/project'
+import { listProjectsForFeed } from '@/db/project'
 import { getHotProjectsCached } from '@/db/project-cached'
 import { LandingSection } from './landing-section'
 
-// Page is dynamic due to cookies(), but listProjects is cached for 30s
+// Page is dynamic due to cookies()
+// listProjectsForFeed only loads essential txn data (trades + donations) to reduce payload size from 3.3MB to <500KB
 
 export default async function Projects(props: {
   searchParams: { [key: string]: string | string[] | undefined }
@@ -78,7 +79,7 @@ async function AsyncFeedTabs({
     if (useHotProjects) {
       return await getHotProjectsCached()
     }
-    return await listProjects(supabase)
+    return await listProjectsForFeed(supabase)
   }
 
   const [projects, recentComments, recentDonations, recentBids, causesList] =
